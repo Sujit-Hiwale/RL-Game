@@ -1,14 +1,15 @@
-# app.py
-
 import streamlit as st
 import streamlit.components.v1 as components
+import json
 
 st.set_page_config(layout="wide")
 
 st.title("🏁 RL Hill Racing Battle")
 st.caption("You vs RL AI • Physics Edition")
+with open("model_weights.json","r") as f:
 
-html = r"""
+    model_json = f.read()
+html = """
 <!DOCTYPE html>
 <html>
 <head>
@@ -121,6 +122,170 @@ const ctx = canvas.getContext("2d");
 let gas=false;
 let brake=false;
 
+const weights = __MODEL_JSON__;
+
+console.log("RL model loaded");
+
+// ================= TERRAIN =================
+
+const terrainSeed =
+    Math.random()*10000;
+
+function hill(x){
+
+    x = x + terrainSeed;
+
+    return 430
+        + Math.sin(x*0.008)*90
+        + Math.sin(x*0.02)*35
+        + Math.sin(x*0.05)*10;
+}
+
+// ================= NN HELPERS =================
+
+function relu(x){
+
+    return Math.max(0,x);
+}
+
+function linear(input,weight,bias){
+
+    const output=[];
+
+    for(let i=0;i<weight.length;i++){
+
+        let sum=bias[i];
+
+        for(let j=0;j<input.length;j++){
+
+            sum +=
+                weight[i][j] * input[j];
+        }
+
+        output.push(sum);
+    }
+
+    return output;
+}
+
+// ================= RL STATE =================
+
+function getState(car){
+
+    const offset =
+        car.distance * 10;
+
+    const front =
+        hill(offset + 120);
+
+    const current =
+        hill(offset);
+
+    const back =
+        hill(offset - 120);
+
+    const slopeFront =
+        (front-current)/100;
+
+    const slopeBack =
+        (current-back)/100;
+
+    return [
+
+        car.speed / 6.5,
+
+        car.rotation,
+
+        car.vy / 10,
+
+        slopeFront,
+
+        slopeBack,
+
+        car.y / 600,
+
+        car.onGround ? 1 : 0,
+
+        car.distance / 5000
+    ];
+}
+
+// ================= RL PREDICT =================
+
+function predictAction(state){
+
+    if(!weights){
+
+        return 0;
+    }
+
+    try{
+
+        const w1 =
+            weights[
+                "mlp_extractor.policy_net.0.weight"
+            ];
+
+        const b1 =
+            weights[
+                "mlp_extractor.policy_net.0.bias"
+            ];
+
+        const w2 =
+            weights[
+                "mlp_extractor.policy_net.2.weight"
+            ];
+
+        const b2 =
+            weights[
+                "mlp_extractor.policy_net.2.bias"
+            ];
+
+        const w3 =
+            weights[
+                "action_net.weight"
+            ];
+
+        const b3 =
+            weights[
+                "action_net.bias"
+            ];
+
+        let h1 =
+            linear(state,w1,b1);
+
+        h1 =
+            h1.map(relu);
+
+        let h2 =
+            linear(h1,w2,b2);
+
+        h2 =
+            h2.map(relu);
+
+        const output =
+            linear(h2,w3,b3);
+
+        let best=0;
+
+        for(let i=1;i<output.length;i++){
+
+            if(output[i] > output[best]){
+
+                best=i;
+            }
+        }
+
+        return best;
+    }
+    catch(err){
+
+        console.log(err);
+
+        return 0;
+    }
+}
+
 // keyboard
 document.addEventListener("keydown",(e)=>{
 
@@ -143,15 +308,6 @@ document.addEventListener("keyup",(e)=>{
         brake=false;
     }
 });
-
-// terrain
-function hill(x){
-
-    return 430
-        + Math.sin(x*0.008)*90
-        + Math.sin(x*0.02)*35
-        + Math.sin(x*0.05)*10;
-}
 
 // car factory
 function createCar(color,yOffset){
@@ -219,7 +375,6 @@ for(let i=1200;i<50000;i+=900){
 // background
 function drawBackground(offset){
 
-    // mountains
     ctx.fillStyle="#8090a8";
 
     for(let i=0;i<10;i++){
@@ -235,7 +390,6 @@ function drawBackground(offset){
         ctx.fill();
     }
 
-    // clouds
     ctx.fillStyle="white";
 
     for(let i=0;i<6;i++){
@@ -269,7 +423,6 @@ function drawGround(offset){
     ctx.fillStyle="#58b53f";
     ctx.fill();
 
-    // dirt
     ctx.fillStyle="#7b4b1f";
 
     ctx.fillRect(0,560,1400,100);
@@ -343,7 +496,6 @@ function drawObstacles(offset){
 
         ctx.fill();
 
-        // player hit
         if(!o.hitPlayer){
 
             let dx=sx-player.x;
@@ -361,7 +513,6 @@ function drawObstacles(offset){
             }
         }
 
-        // ai hit
         if(!o.hitAI){
 
             let aiScreenX=
@@ -409,14 +560,13 @@ function drawCar(car){
 
     ctx.rotate(car.rotation);
 
-    // suspension effect
-    let bounce=Math.sin(Date.now()*0.02*car.speed)*2;
+    let bounce=Math.sin(
+        Date.now()*0.02*car.speed
+    )*2;
 
-    // shadow
     ctx.fillStyle="rgba(0,0,0,0.22)";
     ctx.fillRect(-42,-8+bounce,84,40);
 
-    // body
     ctx.fillStyle=car.color;
 
     ctx.beginPath();
@@ -430,12 +580,10 @@ function drawCar(car){
 
     ctx.fill();
 
-    // roof
     ctx.fillStyle="#ffffff22";
 
     ctx.fillRect(-18,-15,36,6);
 
-    // glass
     ctx.fillStyle="#dff6ff";
 
     ctx.fillRect(-7,-13,21,11);
@@ -446,33 +594,28 @@ function drawCar(car){
     ctx.restore();
 }
 
-// PHYSICS
+// ================= PHYSICS =================
+
 function updateCar(car,isAI=false){
 
-    // ================= AI =================
+    // ================= RL AI =================
 
     if(isAI){
 
-        const frontHill=
-            hill(car.distance*10+car.x+120);
+        const state =
+            getState(car);
 
-        const currentHill=
-            hill(car.distance*10+car.x);
+        const action =
+            predictAction(state);
 
-        const slope=frontHill-currentHill;
+        if(action === 1){
 
-        if(slope<18){
-
-            car.speed+=0.05;
-        }
-        else{
-
-            car.speed+=0.025;
+            car.speed += 0.045;
         }
 
-        if(slope>50){
+        else if(action === 2){
 
-            car.speed-=0.02;
+            car.speed -= 0.08;
         }
     }
 
@@ -482,108 +625,108 @@ function updateCar(car,isAI=false){
 
         if(gas){
 
-            car.speed+=0.045;
+            car.speed += 0.045;
         }
 
         if(brake){
 
-            car.speed-=0.08;
+            car.speed -= 0.08;
         }
     }
 
     // friction
-    car.speed*=0.993;
+    car.speed *= 0.993;
 
-    if(car.speed<0){
-        car.speed=0;
+    if(car.speed < 0){
+        car.speed = 0;
     }
 
-    if(car.speed>6.5){
-        car.speed=6.5;
+    if(car.speed > 6.5){
+        car.speed = 6.5;
     }
 
     // move
-    car.distance+=car.speed;
+    car.distance += car.speed;
 
-    const offset=car.distance*10;
+    const offset =
+        car.distance * 10;
 
     // terrain
-    const front=
-        hill(offset+car.x+25);
+    const front =
+        hill(offset + 25);
 
-    const back=
-        hill(offset+car.x-25);
+    const back =
+        hill(offset - 25);
 
-    const ground=
-        hill(offset+car.x)+car.yOffset;
+    const ground =
+        hill(offset) + car.yOffset;
 
-    const terrainAngle=
+    const terrainAngle =
         Math.atan2(front-back,50);
 
     // gravity
-    car.vy+=gravity;
+    car.vy += 0.45;
 
-    // stronger ground sticking
     if(car.onGround){
 
-        car.vy+=0.15;
+        car.vy += 0.15;
     }
 
-    car.y+=car.vy;
+    car.y += car.vy;
 
-    const wheelY=ground-30;
+    const wheelY =
+        ground - 30;
 
     // collision
-    if(car.y>wheelY){
+    if(car.y > wheelY){
 
-        // landing bounce
-        if(Math.abs(car.vy)>2.5){
+        if(Math.abs(car.vy) > 2.5){
 
-            car.vy*=-0.22;
+            car.vy *= -0.22;
         }
         else{
 
-            car.vy=0;
+            car.vy = 0;
         }
 
-        car.y=wheelY;
+        car.y = wheelY;
 
-        car.onGround=true;
+        car.onGround = true;
     }
     else{
 
-        car.onGround=false;
+        car.onGround = false;
     }
 
-    // terrain launch
-    const slopeForce=
+    // slope launch
+    const slopeForce =
         (back-front)*0.012;
 
-    // only jump on REAL sharp hills
     if(car.onGround){
 
-        if(Math.abs(slopeForce)>0.7
-            && car.speed>4.2){
+        if(
+            Math.abs(slopeForce) > 0.7
+            && car.speed > 4.2
+        ){
 
-            car.vy-=Math.abs(slopeForce)*1.8;
+            car.vy -=
+                Math.abs(slopeForce)*1.8;
         }
     }
 
     // rotation
     if(car.onGround){
 
-        // smooth sticking rotation
         car.rotation +=
-            (terrainAngle-car.rotation)*0.25;
+            (terrainAngle-car.rotation)
+            * 0.25;
     }
     else{
 
-        // air rotation
-        car.rotation+=0.015;
+        car.rotation += 0.015;
     }
 
-    // score gain
-    car.score+=car.speed*0.03;
+    car.score += car.speed * 0.03;
 }
 
 // finish line
@@ -728,5 +871,10 @@ gameLoop();
 </body>
 </html>
 """
+
+html = html.replace(
+    "__MODEL_JSON__",
+    model_json
+)
 
 components.html(html,height=760)
